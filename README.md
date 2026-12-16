@@ -8,7 +8,7 @@ This is a list of tools provided with the Papouch library that demonstrate the p
 
  - **quido-cli** Command line interface for the Quido family of devices.
  - **quido-test** Test utility for the Quido device.
- - **quido-async-test** Async USB test utility for the Quido device.
+ - **quido-async-test** Async USB and Ethernet test utility for the Quido device.
  - **quido-list** List all devices on the network segment, prints out MAC and IP addresses.
 
 ## Usage
@@ -80,7 +80,34 @@ quido-test --eth 192.168.1.254 --port 1001
 
 ``` shell
 quido-async-test --usb /dev/ttyUSB0
+quido-async-test --eth 192.168.1.254 --port 1001
 ```
+
+For Python asyncio code, `papouch.quido_async.QuidoETH(host, port=1001,
+timeout=5)` has the same command and input-notification API as `QuidoUSB`:
+
+```python
+import asyncio
+from papouch.quido_async import QuidoETH
+
+
+async def main():
+    quido = QuidoETH("192.168.1.254")
+    await quido.connect()
+    try:
+        print(await quido.get_name())
+    finally:
+        await quido.close()
+
+
+asyncio.run(main())
+```
+
+To receive device notifications, register an async callback with
+`quido.set_input_change_cb(callback)` and await `quido.set_change_reporting(True)`.
+The callback receives a list of booleans in input channel order, starting at
+channel 1. If a command times out, call `connect()` again before sending another
+command; the client closes the old stream rather than risk using a late reply.
 
 ## Library Reference
 

@@ -1,7 +1,7 @@
 
 import asyncio
 import logging
-import serial_asyncio
+from contextlib import suppress
 
 from typing import Any, Awaitable, Callable, List, Optional
 from papouch.error import QuidoError
@@ -10,77 +10,106 @@ from papouch.error import QuidoError
 log = logging.getLogger()
 
 
-class QuidoUSB():
+class _QuidoStream:
+    """Shared Spinel 66 protocol for asyncio stream transports."""
 
-    def __init__(self, port, baud=115200, timeout=5):
-        self.port = port
-        self.baudrate = baud
+    def __init__(self, timeout: float):
         self.timeout = timeout
         self.reader = None
         self.writer = None
-        self.queue = asyncio.Queue()
+        self._recv_task = None
+        self._command_lock = asyncio.Lock()
+        self._reply = None
         self._input_change_cb: Optional[Callable[[List[bool]], Awaitable[None]]] = None
 
     async def connect(self):
-        try:
-            self.reader, self.writer = await serial_asyncio.open_serial_connection(
-                url=self.port,
-                baudrate=self.baudrate
-            )
-        except Exception as e:
-            raise QuidoError(f"Unable to connect: {str(e)}")
-
-        asyncio.create_task(self._recv())
-
-    async def _recv(self):
-        if self.reader is None:
-            raise QuidoError("No active connection")
-
-        log.debug("Recv task is started")
-        while True:
+        """Open the transport and start listening for replies and notifications."""
+        async with self._command_lock:
+            if self.writer is not None and not self.writer.is_closing():
+                return
+            await self.close()
             try:
-                recv = await self.reader.readuntil(b'\r')
-                log.debug("Serial read:  %s", recv) # double space is intentional to align with serial write
-                recv = recv.decode().strip()
-
-                if not self._process_unsolicited_msg(recv):
-                    await self.queue.put(recv)
-            except asyncio.CancelledError:
-                break
+                self.reader, self.writer = await asyncio.wait_for(
+                    self._open_stream(), timeout=self.timeout)
             except Exception as e:
-                raise QuidoError(f"Failed to read from serial: {e}")
+                raise QuidoError(f"Unable to connect: {e!r}") from e
+
+            self._recv_task = asyncio.create_task(self._recv(self.reader, self.writer))
+
+    def _deliver_reply(self, reply):
+        if self._reply is not None and not self._reply.done():
+            self._reply.set_result(reply)
+
+    async def _recv(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            while True:
+                frame = await reader.readuntil(b'\r')
+                log.debug("Quido read:  %s", frame)
+                msg = frame.decode().strip()
+                if len(msg) < 4 or not msg.startswith("*B"):
+                    continue
+                if not self._process_unsolicited_msg(msg):
+                    self._deliver_reply(msg)
+        except asyncio.IncompleteReadError:
+            self._deliver_reply(QuidoError("Quido connection closed"))
+            writer.close()
+        except (OSError, UnicodeError, asyncio.LimitOverrunError) as e:
+            self._deliver_reply(QuidoError(f"Failed to read from Quido: {e}"))
+            writer.close()
 
     def _process_unsolicited_msg(self, msg: str) -> bool:
-        if (len(msg) >= 3 and msg[:2] == "*B" and msg[3] == "D"):
-            if self._input_change_cb is not None:
-                inputs = [True if v == "H" else False for v in msg[5:].replace(" ", "")]
-                log.debug("Input change notification:  %s", str(inputs))
+        if msg[3] == "D":
+            states = msg[4:].replace(" ", "")
+            if self._input_change_cb is not None and states and all(v in "HL" for v in states):
+                inputs = [v == "H" for v in states]
+                log.debug("Input change notification: %s", inputs)
                 asyncio.create_task(self._input_change_cb(inputs))
             return True
-        return False
+        return msg[3] == "E"  # Unsolicited continuous measurements.
 
     async def _cmd(self, inst, data=b'', adr=b'$'):
-        if not self.writer:
-            raise QuidoError("No active connection")
+        # Spinel 66 replies have no command ID, so only one command may be in flight.
+        async with self._command_lock:
+            writer = self.writer
+            if writer is None or writer.is_closing():
+                raise QuidoError("No active connection")
 
-        msg = b'*B' + adr + inst + data + b'\r'
-        log.debug("Serial write: %s", msg)
+            msg = b'*B' + adr + inst + data + b'\r'
+            log.debug("Quido write: %s", msg)
+            reply = self._reply = asyncio.get_running_loop().create_future()
 
-        self.writer.write(msg)
-        await self.writer.drain()
+            async def exchange():
+                writer.write(msg)
+                await writer.drain()
+                return await reply
 
-        try:
-            resp = await asyncio.wait_for(self.queue.get(), timeout=self.timeout)
-            return resp
-        except asyncio.TimeoutError:
-            raise QuidoError(f"Timeout while executing '{msg}'")
-        except Exception as e:
-            raise QuidoError(f"Exception while executing '{msg}': {e}")
+            try:
+                response = await asyncio.wait_for(exchange(), timeout=self.timeout)
+                if isinstance(response, QuidoError):
+                    raise response
+                return response
+            except (asyncio.TimeoutError, asyncio.CancelledError, OSError) as e:
+                # Do not let a late reply get matched to a later command.
+                await self.close()
+                if isinstance(e, asyncio.CancelledError):
+                    raise
+                if isinstance(e, asyncio.TimeoutError):
+                    raise QuidoError(f"Timeout while executing {msg!r}") from e
+                raise QuidoError(f"Failed to execute {msg!r}: {e}") from e
+            finally:
+                self._reply = None
 
     async def close(self):
-        if self.writer:
-            self.writer.close()
-            await self.writer.wait_closed()
+        """Close the connection and stop the background reader."""
+        writer, recv_task = self.writer, self._recv_task
+        self.reader = self.writer = self._recv_task = None
+        if writer is not None:
+            self._deliver_reply(QuidoError("Quido connection closed"))
+            recv_task.cancel()
+            writer.close()
+            await asyncio.gather(recv_task, return_exceptions=True)
+            with suppress(OSError):
+                await writer.wait_closed()
 
     def check_reponse(self, resp, adr=b'$'):
         if adr == b'$':
@@ -176,6 +205,33 @@ class QuidoUSB():
 
     def clear_input_change_cb(self):
         self._input_change_cb = None
+
+
+class QuidoUSB(_QuidoStream):
+    """Async Quido client over a USB serial device."""
+
+    def __init__(self, port: str, baud: int = 115200, timeout: float = 5):
+        super().__init__(timeout)
+        self.port = port
+        self.baudrate = baud
+
+    async def _open_stream(self):
+        import serial_asyncio
+
+        return await serial_asyncio.open_serial_connection(
+            url=self.port, baudrate=self.baudrate)
+
+
+class QuidoETH(_QuidoStream):
+    """Async Quido client over the device's Spinel TCP port."""
+
+    def __init__(self, host: str, port: int = 1001, timeout: float = 5):
+        super().__init__(timeout)
+        self.host = host
+        self.port = port
+
+    async def _open_stream(self):
+        return await asyncio.open_connection(self.host, self.port)
 
 
 def parse_automatic_reply(recv, n):

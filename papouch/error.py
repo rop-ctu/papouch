@@ -8,5 +8,5 @@ class QuidoError(Exception):
         self._recv = recv
 
     def __str__(self):
-        return self._msg + (", data: " + repr(self._recv)) if self._recv else ""
+        return self._msg + (", data: " + repr(self._recv) if self._recv else "")
 
