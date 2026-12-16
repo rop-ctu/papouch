@@ -1,6 +1,7 @@
 
 import asyncio
 import logging
+import random
 import warnings
 from contextlib import suppress
 
@@ -12,7 +13,19 @@ from papouch.info import QuidoInfo
 log = logging.getLogger()
 
 
-class _QuidoStream:
+class _InputChangeCallbacks:
+    _input_change_cb: Optional[Callable[[List[bool]], Awaitable[None]]] = None
+
+    def set_input_change_cb(self, cb: Callable[[List[bool]], Awaitable[None]]):
+        if self._input_change_cb is not None:
+            raise QuidoError("Input change handler already set")
+        self._input_change_cb = cb
+
+    def clear_input_change_cb(self):
+        self._input_change_cb = None
+
+
+class _QuidoStream(_InputChangeCallbacks):
     """Shared Spinel 66 protocol for asyncio stream transports."""
 
     def __init__(self, timeout: float):
@@ -22,7 +35,6 @@ class _QuidoStream:
         self._recv_task = None
         self._command_lock = asyncio.Lock()
         self._reply = None
-        self._input_change_cb: Optional[Callable[[List[bool]], Awaitable[None]]] = None
 
     async def connect(self):
         """Open the transport and start listening for replies and notifications."""
@@ -209,14 +221,6 @@ class _QuidoStream:
             log.error("Failed to set change reporting, response: %s", recv)
             return False
 
-    def set_input_change_cb(self, cb: Callable[[List[bool]], Awaitable[None]]):
-        if self._input_change_cb is not None:
-            raise QuidoError("Input change handler already set")
-        self._input_change_cb = cb
-
-    def clear_input_change_cb(self):
-        self._input_change_cb = None
-
 
 class QuidoUSB(_QuidoStream):
     """Async Quido client over a USB serial device."""
@@ -243,6 +247,128 @@ class QuidoETH(_QuidoStream):
 
     async def _open_stream(self):
         return await asyncio.open_connection(self.host, self.port)
+
+
+class QuidoDummy(_InputChangeCallbacks):
+    """In-memory asyncio Quido with randomly sampled inputs and simulated outputs.
+
+    ``input_interval`` is the number of seconds between input samples. Supply a
+    ``seed`` to make the random samples reproducible. Channels are one-based.
+    """
+
+    def __init__(self, inputs: int = 4, outputs: int = 4, *,
+                 input_interval: float = 1.0, seed: Optional[int] = None):
+        if inputs < 0 or outputs < 0:
+            raise ValueError("Input and output counts must not be negative")
+        if not input_interval > 0:
+            raise ValueError("Input interval must be positive")
+        self._info = QuidoInfo(name=f"Quido Dummy {inputs}/{outputs}",
+                               inputs=inputs, outputs=outputs)
+        self._random = random.Random(seed)
+        self._input_interval = input_interval
+        self._inputs: List[bool] = []
+        self._outputs = [False] * outputs
+        self._pulses: dict[int, asyncio.TimerHandle] = {}
+        self._sample_task: Optional[asyncio.Task] = None
+        self._report_changes = False
+
+    async def connect(self):
+        """Start the simulator without opening a socket or serial port."""
+        if self._sample_task is None:
+            self._inputs = self._random_inputs()
+            self._sample_task = asyncio.create_task(self._sample_inputs())
+
+    async def close(self):
+        """Stop generating input changes and clear any pending output pulses."""
+        task, self._sample_task = self._sample_task, None
+        self._report_changes = False
+        self._reset_outputs()
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def _require_connection(self):
+        if self._sample_task is None:
+            raise QuidoError("No active connection")
+
+    def _random_inputs(self) -> List[bool]:
+        return [bool(self._random.getrandbits(1)) for _ in range(self._info.inputs)]
+
+    async def _sample_inputs(self):
+        while self._sample_task is asyncio.current_task():
+            await asyncio.sleep(self._input_interval)
+            states = self._random_inputs()
+            changed = states != self._inputs
+            self._inputs = states
+            if changed and self._report_changes and self._input_change_cb is not None:
+                try:
+                    await self._input_change_cb(states.copy())
+                except Exception:
+                    log.exception("Dummy input change callback failed")
+
+    def _reset_outputs(self):
+        for pulse in self._pulses.values():
+            pulse.cancel()
+        self._pulses.clear()
+        self._outputs = [False] * self._info.outputs
+
+    async def reset(self, adr=b'$') -> bool:
+        """Reset all simulated outputs to low."""
+        self._require_connection()
+        self._reset_outputs()
+        return True
+
+    async def get_info(self, adr=b'$') -> QuidoInfo:
+        """Return the configured model and channel counts."""
+        self._require_connection()
+        return QuidoInfo(name=self._info.name, inputs=self._info.inputs,
+                         outputs=self._info.outputs)
+
+    async def get_name(self, adr=b'$') -> List[str]:
+        """Deprecated: use get_info() for structured device information."""
+        warnings.warn("get_name() is deprecated; use get_info() instead",
+                      DeprecationWarning, stacklevel=2)
+        return [(await self.get_info(adr)).name, ""]
+
+    async def get_temperature(self, n: int = 1, adr=b'$') -> Optional[float]:
+        """Return a random room temperature in Celsius from sensor 1."""
+        self._require_connection()
+        return round(self._random.uniform(18.0, 26.0), 2) if n == 1 else None
+
+    async def get_input(self, n: int, adr=b'$') -> bool:
+        """Read the most recent random sample for an input channel."""
+        self._require_connection()
+        return 1 <= n <= len(self._inputs) and self._inputs[n - 1]
+
+    async def get_output(self, n: int, adr=b'$') -> bool:
+        """Read the current state of a simulated output."""
+        self._require_connection()
+        return 1 <= n <= len(self._outputs) and self._outputs[n - 1]
+
+    async def set_output(self, n: int, state: bool, duration: Optional[float] = None,
+                         adr=b'$') -> bool:
+        """Set an output; for a timed write, flip it when the pulse expires."""
+        self._require_connection()
+        if not 1 <= n <= len(self._outputs) or (duration is not None and not 0 < duration):
+            return False
+        previous_pulse = self._pulses.pop(n, None)
+        if previous_pulse is not None:
+            previous_pulse.cancel()
+        self._outputs[n - 1] = bool(state)
+        if duration is not None:
+            self._pulses[n] = asyncio.get_running_loop().call_later(
+                duration, self._end_pulse, n, not state)
+        return True
+
+    def _end_pulse(self, n: int, state: bool):
+        self._pulses.pop(n, None)
+        self._outputs[n - 1] = state
+
+    async def set_change_reporting(self, enabled: bool, adr=b'$') -> bool:
+        """Enable or disable callbacks for changes in sampled inputs."""
+        self._require_connection()
+        self._report_changes = enabled
+        return True
 
 
 def parse_automatic_reply(recv, n):

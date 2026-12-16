@@ -3,7 +3,7 @@ import asyncio
 import logging
 import argparse
 from ..error import QuidoError
-from ..quido_async import QuidoETH, QuidoUSB
+from ..quido_async import QuidoDummy, QuidoETH, QuidoUSB
 from .common import add_connection_arguments
 
 
@@ -14,7 +14,9 @@ def parse_cmdl_arguments():
     # Create the ArgumentParser object
     parser = argparse.ArgumentParser("quido-async-test")
 
-    add_connection_arguments(parser)
+    connections = add_connection_arguments(parser)
+    connections.add_argument("--dummy", action="store_true",
+                             help="Run against a simulated Quido without hardware")
 
     parser.add_argument("--input", action="store_true",
                         help="Watch input edges until Ctrl+C without testing outputs")
@@ -64,8 +66,12 @@ async def run():
     else:
         logging.basicConfig(level='INFO')
 
-    q = (QuidoETH(args.eth, port=args.port) if args.eth is not None
-         else QuidoUSB(args.usb, baud=args.baud))
+    if args.dummy:
+        q = QuidoDummy(inputs=args.inputs, outputs=args.outputs)
+    elif args.eth is not None:
+        q = QuidoETH(args.eth, port=args.port)
+    else:
+        q = QuidoUSB(args.usb, baud=args.baud)
     await q.connect()
     try:
         if args.input:

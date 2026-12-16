@@ -1,13 +1,34 @@
 import asyncio
 import io
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from papouch.scripts import test_async
 
 
 class QuidoAsyncCLITest(unittest.IsolatedAsyncioTestCase):
+
+    async def test_dummy_smoke_test_uses_simulated_channel_counts(self):
+        stdout = io.StringIO()
+        argv = ['quido-async-test', '--dummy', '--inputs', '2', '--outputs', '1']
+        with patch('sys.argv', argv), redirect_stdout(stdout):
+            await test_async.run()
+
+        output = stdout.getvalue()
+        self.assertIn('Quido Dummy 2/1', output)
+        self.assertIn('Input(2):', output)
+        self.assertIn('Output(1):', output)
+        self.assertNotIn('Output(2):', output)
+
+    def test_dummy_cannot_be_combined_with_a_hardware_transport(self):
+        for transport, address in (('--usb', '/dev/ttyUSB0'), ('--eth', '127.0.0.1')):
+            with self.subTest(transport=transport):
+                argv = ['quido-async-test', '--dummy', transport, address]
+                with patch('sys.argv', argv), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        test_async.parse_cmdl_arguments()
+                self.assertEqual(exc.exception.code, 2)
 
     async def test_input_mode_prints_each_edge_without_writing_outputs(self):
         q = Mock(connect=AsyncMock(), close=AsyncMock(),

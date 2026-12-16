@@ -82,7 +82,11 @@ quido-test --eth 192.168.1.254 --port 1001
 ``` shell
 quido-async-test --usb /dev/ttyUSB0
 quido-async-test --eth 192.168.1.254 --port 1001
+quido-async-test --dummy
 ```
+
+Use `--dummy` instead of `--usb` or `--eth` to run without hardware. In dummy
+mode, `--inputs` and `--outputs` configure the simulated channel counts.
 
 Use `--input` to print rising and falling edges until Ctrl+C, without toggling
 any outputs. Set `--inputs` to the number of input channels on your model
@@ -91,6 +95,7 @@ any outputs. Set `--inputs` to the number of input channels on your model
 ``` shell
 quido-async-test --eth 192.168.1.254 --input --inputs 4
 quido-async-test --usb /dev/ttyUSB0 --input --inputs 4
+quido-async-test --dummy --input
 ```
 
 For Python asyncio code, `papouch.quido_async.QuidoETH(host, port=1001,
@@ -130,6 +135,30 @@ also construct `QuidoInfo(name="Quido USB 4/4", inputs=4, outputs=4)` directly;
 `version` and `raw` default to `None`. When a device reply omits the version,
 `get_info()` returns `version=None`. `get_name()` is deprecated and kept for
 compatibility.
+
+### Simulating a Quido without hardware
+
+Use `papouch.quido_async.QuidoDummy` in place of `QuidoUSB` or `QuidoETH`:
+
+```python
+from papouch.quido_async import QuidoDummy
+
+quido = QuidoDummy(inputs=4, outputs=4, input_interval=0.5, seed=42)
+await quido.connect()
+try:
+    print(await quido.get_input(1))
+    print(await quido.get_temperature())
+    await quido.set_output(1, True)
+    assert await quido.get_output(1)
+finally:
+    await quido.close()
+```
+
+Inputs are sampled randomly at `input_interval` seconds (default: 1), and
+`get_input()` returns the latest sample. Change reporting sends a full input
+snapshot only when at least one channel changes. Temperatures are random;
+outputs start low and reflect writes, including timed pulses. Omit `seed` for
+non-reproducible samples.
 
 ## Library Reference
 

@@ -24,6 +24,7 @@ def add_connection_arguments(parser: argparse.ArgumentParser):
         default=115200,
         help="Baud rate for USB [default: 115200]",
     )
+    return group
 
 
 def add_logging_arguments(parser: argparse.ArgumentParser):
