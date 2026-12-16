@@ -58,7 +58,10 @@ Initialize self.  See help(type(self)) for accurate signature.
  - `get_input(self, n)`
 
 
- - `get_name(self)`
+ - `get_info(self)`
+
+
+ - `get_name(self)` (deprecated; use `get_info`)
 
 
  - `get_output(self, n)`

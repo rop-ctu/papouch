@@ -1,10 +1,12 @@
 
 import asyncio
 import logging
+import warnings
 from contextlib import suppress
 
 from typing import Any, Awaitable, Callable, List, Optional
 from papouch.error import QuidoError
+from papouch.info import QuidoInfo
 
 
 log = logging.getLogger()
@@ -45,7 +47,7 @@ class _QuidoStream:
             while True:
                 frame = await reader.readuntil(b'\r')
                 log.debug("Quido read:  %s", frame)
-                msg = frame.decode().strip()
+                msg = frame[:-1].decode()
                 if len(msg) < 4 or not msg.startswith("*B"):
                     continue
                 if not self._process_unsolicited_msg(msg):
@@ -115,7 +117,7 @@ class _QuidoStream:
         if adr == b'$':
             return len(resp) > 3 and resp[3] == '0'
         else:
-            return len(resp) > 3 and resp[3] == '0' and resp[2] == adr
+            return len(resp) > 3 and resp[3] == '0' and resp[2].encode() == adr
 
     async def reset(self, adr=b'$'):
         inst = b'RE'
@@ -127,15 +129,24 @@ class _QuidoStream:
             log.error("Unable reset, response: %s", recv)
             return None
 
-    async def get_name(self, adr=b'$'):
-        inst = b'?'
-        recv = await self._cmd(inst, adr=adr)
-
-        if self.check_reponse(recv, adr):
-            return [v.strip() for v in recv[4:-1].split(';')]
-        else:
-            log.error("Unable to read name, response: %s", recv)
+    async def _read_info_payload(self, adr: bytes) -> Optional[str]:
+        recv = await self._cmd(b'?', adr=adr)
+        if not self.check_reponse(recv, adr):
+            log.error("Unable to read device information, response: %s", recv)
             return None
+        return recv[4:]
+
+    async def get_info(self, adr=b'$') -> Optional[QuidoInfo]:
+        """Read and parse device information, retaining the original reply payload."""
+        raw = await self._read_info_payload(adr)
+        return QuidoInfo.from_raw_name_and_version(raw) if raw is not None else None
+
+    async def get_name(self, adr=b'$') -> Optional[List[str]]:
+        """Deprecated: use get_info() for structured device information."""
+        warnings.warn("get_name() is deprecated; use get_info() instead",
+                      DeprecationWarning, stacklevel=2)
+        raw = await self._read_info_payload(adr)
+        return [field.strip() for field in raw.split(';')] if raw is not None else None
 
     async def get_temperature(self, n=1, adr=b'$'):
         inst = b'TR'

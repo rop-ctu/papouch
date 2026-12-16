@@ -72,10 +72,12 @@ async def run():
             await _watch_inputs(q, args.inputs)
             return
 
-        name = await q.get_name()
+        info = await q.get_info()
+        if info is None:
+            raise QuidoError("Unable to read device information")
 
-        print("Name:           ", name[0])
-        print("Version:        ", name[1])
+        print("Name:           ", info.name)
+        print("Version:        ", info.version)
         print("Temperature(1): ", await q.get_temperature(1), 'C')
         print()
         for i in range(args.inputs):

@@ -1,18 +1,13 @@
-from dataclasses import dataclass
-
 import logging
 from typing import Any, List, Optional
 import socket
+import warnings
 import serial
 
 from papouch.error import QuidoError
+from papouch.info import QuidoInfo
 
 log = logging.getLogger()
-
-
-@dataclass
-class QuidoInfo:
-    name: str
 
 
 # b'0\r*B10Quido ETH 4/4; v0254.03.35; f66 97; t1\r'
@@ -93,15 +88,21 @@ class Quido(object):
         else:
             raise QuidoError("Unable to reset", recv)
 
-    def get_name(self) -> List[str]:
-        inst = b"?"
-        recv = self.cmd(inst)
+    def _read_info_payload(self) -> str:
+        recv = self.cmd(b"?")
+        if not self.check_reponse(recv):
+            raise QuidoError("Unable to read device information", recv)
+        return recv[4:].rstrip(b"\r").decode("utf-8")
 
-        if self.check_reponse(recv):
-            text = recv[4:-1].decode("utf-8")
-            return [v.strip() for v in text.split(";")]
-        else:
-            raise QuidoError("Unable to read name", recv)
+    def get_info(self) -> QuidoInfo:
+        """Read and parse device information, retaining the original reply payload."""
+        return QuidoInfo.from_raw_name_and_version(self._read_info_payload())
+
+    def get_name(self) -> List[str]:
+        """Deprecated: use get_info() for structured device information."""
+        warnings.warn("get_name() is deprecated; use get_info() instead",
+                      DeprecationWarning, stacklevel=2)
+        return [field.strip() for field in self._read_info_payload().split(";")]
 
     def get_temperature(self, n=1) -> float:
         inst = b"TR"

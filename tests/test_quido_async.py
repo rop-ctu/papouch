@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from papouch import QuidoError
+from papouch import QuidoError, QuidoInfo
 from papouch.quido_async import QuidoETH
 
 
@@ -50,6 +50,15 @@ class QuidoETHTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(changes.get(), 1),
                          [True, False, True, False, True, False, True])
         self.assertEqual(await asyncio.wait_for(changes.get(), 1), [False, False])
+
+    async def test_get_info_preserves_original_payload(self):
+        quido, reader, writer = await self.open_connection()
+        pending = asyncio.create_task(quido.get_info(adr=b'1'))
+        self.assertEqual(await asyncio.wait_for(reader.readuntil(b'\r'), 1), b'*B1?\r')
+        payload = ' Quido ETH 10/1;  v0254.03.35 '
+        writer.write(b'*B10' + payload.encode() + b'\r')
+        self.assertEqual(await pending, QuidoInfo(
+            name='Quido ETH 10/1', inputs=10, outputs=1, version='v0254.03.35', raw=payload))
 
     async def test_commands_are_serialized(self):
         quido, reader, writer = await self.open_connection()

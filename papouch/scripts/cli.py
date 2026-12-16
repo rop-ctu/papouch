@@ -109,9 +109,9 @@ def main():
         log.info(q.cmd(inst, as_bytes(data), adr=adr))
 
 def cmd_info(q):
-    name = q.get_name()
-    print("Name:           ", name[0])
-    print("Version:        ", name[1])
+    info = q.get_info()
+    print("Name:           ", info.name)
+    print("Version:        ", info.version)
     print("Temperature(1): ", q.get_temperature(1), 'C')
 
 def cmd_monitor(q, channel: str):

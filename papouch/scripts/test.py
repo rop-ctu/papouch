@@ -36,10 +36,10 @@ def main():
 
 
     q = create_quido(args)
-    name = q.get_name()
+    info = q.get_info()
 
-    print("Name:           ", name[0])
-    print("Version:        ", name[1])
+    print("Name:           ", info.name)
+    print("Version:        ", info.version)
     try:
         print("Temperature(1): ", q.get_temperature(1), 'C')
     except QuidoError as e:

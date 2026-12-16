@@ -23,7 +23,8 @@ q = Quido()
 q.connect_usb('/dev/ttyUSB0')
 
 # get info about the device
-q.get_name() # => [u'Quido USB 4/4', u'v0253.03.35', u'f66 97', u't']
+info = q.get_info()
+print(info.name)  # Quido USB 4/4
 
 # set output
 q.set_output(1, True) # => True
@@ -104,7 +105,8 @@ async def main():
     quido = QuidoETH("192.168.1.254")
     await quido.connect()
     try:
-        print(await quido.get_name())
+        info = await quido.get_info()
+        print(info)
     finally:
         await quido.close()
 
@@ -118,6 +120,17 @@ The callback receives a list of booleans in input channel order, starting at
 channel 1. If a command times out, call `connect()` again before sending another
 command; the client closes the old stream rather than risk using a late reply.
 
+`get_info()` is also available on the synchronous `Quido` client. For a reply
+like `Quido USB 4/4; v0253.03.35; f66 97; t1`, the result has
+`name="Quido USB 4/4"`, `inputs=4`, `outputs=4`, and `version="v0253.03.35"`.
+`info.raw` holds the original reply text, including its whitespace, without
+the Spinel header or carriage return. Pass that same text to
+`QuidoInfo.from_raw_name_and_version(raw)` to parse it without a device. You can
+also construct `QuidoInfo(name="Quido USB 4/4", inputs=4, outputs=4)` directly;
+`version` and `raw` default to `None`. When a device reply omits the version,
+`get_info()` returns `version=None`. `get_name()` is deprecated and kept for
+compatibility.
+
 ## Library Reference
 
 - `class papouch.Quido`
@@ -127,7 +140,8 @@ command; the client closes the old stream rather than risk using a late reply.
   - `.connect_usb(dev, baud=115200)`
   - `.cmd(inst, data='', adr='$', buff=100)`
   - `.reset()`
-  - `.get_name() => [...]`
+  - `.get_info() => QuidoInfo`
+  - `.get_name() => [...]` (deprecated)
   - `.get_temperature() => float`
   - `.set_output(n, state, duration=None) => bool`
   - `.get_output(n) => bool`
