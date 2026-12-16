@@ -83,6 +83,15 @@ quido-async-test --usb /dev/ttyUSB0
 quido-async-test --eth 192.168.1.254 --port 1001
 ```
 
+Use `--input` to print rising and falling edges until Ctrl+C, without toggling
+any outputs. Set `--inputs` to the number of input channels on your model
+(default: 4) so the first notification can be compared with the startup readings.
+
+``` shell
+quido-async-test --eth 192.168.1.254 --input --inputs 4
+quido-async-test --usb /dev/ttyUSB0 --input --inputs 4
+```
+
 For Python asyncio code, `papouch.quido_async.QuidoETH(host, port=1001,
 timeout=5)` has the same command and input-notification API as `QuidoUSB`:
 

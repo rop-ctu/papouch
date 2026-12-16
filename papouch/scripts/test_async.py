@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import argparse
+from ..error import QuidoError
 from ..quido_async import QuidoETH, QuidoUSB
 from .common import add_connection_arguments
 
@@ -15,6 +16,8 @@ def parse_cmdl_arguments():
 
     add_connection_arguments(parser)
 
+    parser.add_argument("--input", action="store_true",
+                        help="Watch input edges until Ctrl+C without testing outputs")
     parser.add_argument("-i", "--inputs", type=int, default=4, help="Number of inputs [default: 4]")
     parser.add_argument("-o", "--outputs", type=int, default=4, help="Number of outputs [default: 4]")
 
@@ -24,6 +27,33 @@ def parse_cmdl_arguments():
     # Parse the arguments
     args = parser.parse_args()
     return args
+
+
+async def _watch_inputs(q, count: int):
+    states = [await q.get_input(channel) for channel in range(1, count + 1)]
+
+    async def on_change(snapshot: list[bool]):
+        nonlocal states
+        for channel, (before, after) in enumerate(zip(states, snapshot), 1):
+            if before != after:
+                edge = "rising" if after else "falling"
+                print(f"Input({channel}): {edge} edge", flush=True)
+        states = snapshot
+
+    q.set_input_change_cb(on_change)
+    try:
+        if not await q.set_change_reporting(True):
+            raise QuidoError("Quido rejected input change reporting")
+        print("Watching input edges (Ctrl+C to stop)", flush=True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                await q.set_change_reporting(False)
+            except QuidoError as e:
+                logging.warning("Could not disable input change reporting: %s", e)
+    finally:
+        q.clear_input_change_cb()
 
 
 async def run():
@@ -38,6 +68,10 @@ async def run():
          else QuidoUSB(args.usb, baud=args.baud))
     await q.connect()
     try:
+        if args.input:
+            await _watch_inputs(q, args.inputs)
+            return
+
         name = await q.get_name()
 
         print("Name:           ", name[0])
@@ -64,7 +98,12 @@ async def run():
 
 
 def main():
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+    except QuidoError as e:
+        raise SystemExit(str(e)) from e
 
 
 if __name__ == "__main__":
