@@ -2,7 +2,6 @@ import logging
 from typing import Any, List, Optional
 import socket
 import warnings
-import serial
 
 from papouch.error import QuidoError
 from papouch.info import QuidoInfo
@@ -53,6 +52,8 @@ class Quido(object):
         return recv
 
     def connect_usb(self, dev: str, baud: int = 115200):
+        import serial
+
         self.connection = "serial"
         self.dev = dev
         self.baud = baud
